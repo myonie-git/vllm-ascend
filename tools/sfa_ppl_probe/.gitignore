@@ -1,0 +1,9 @@
+# Keep decrypted inputs and experiment outputs outside version control.
+*.jsonl
+*.jsonl.gz
+*.csv
+*.log
+*.partial
+**/protocol.json
+**/session-*/
+**/scores/

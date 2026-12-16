@@ -1,0 +1,62 @@
+{
+  "ascend_config.py": {
+    "base": "d5ea2cd9a5499e5c0d7a41114005569d3c9092027e0cf03510c40dc4951ac4cd",
+    "patched": "5068604d5994024c393c73a4b27e7031cc1e8224cb48359aadd19c96a2d4caa1",
+    "hunks": [
+      [
+        604,
+        0,
+        [
+          "    # None uses checkpoint metadata; an explicit list overrides only LI C8 selection.",
+          "    sparse_li_c8_layer_ids: list[int] | None = None"
+        ]
+      ],
+      [
+        658,
+        0,
+        [
+          "    @field_validator(\"sparse_li_c8_layer_ids\")",
+          "    @classmethod",
+          "    def _validate_sparse_li_c8_layer_ids(cls, layer_ids: list[int] | None) -> list[int] | None:",
+          "        if layer_ids is not None and any(layer_id < 0 for layer_id in layer_ids):",
+          "            raise ValueError(\"sparse_li_c8_layer_ids must contain non-negative layer indices.\")",
+          "        return layer_ids",
+          ""
+        ]
+      ],
+      [
+        943,
+        0,
+        [
+          "        if self.sparse_li_c8_layer_ids is not None:",
+          "            self._sparse_li_c8_layer_ids = set(self.sparse_li_c8_layer_ids)",
+          "            self._sparse_li_c8_layer_names = set()"
+        ]
+      ],
+      [
+        1254,
+        1,
+        [
+          "            self._sparse_li_layer_filter_enabled or self.sparse_li_c8_layer_ids is not None,"
+        ]
+      ]
+    ]
+  },
+  "quantization/configs/modelslim_config.py": {
+    "base": "92c924abc0af1ae37d7614ee01cbae0b3be1da86ef6abc885b2208560f3dcbb1",
+    "patched": "05e8c5611637e276d27c1dfdc4ec28704cadbc151fc83f8ae7cb37c954c39561",
+    "hunks": [
+      [
+        1022,
+        0,
+        [
+          "            # ModelSlim also names dynamic INT8 indexer Q/K quantization this way.",
+          "            if self.quant_description[k] == \"QK_INT8_DYNAMIC\" and (",
+          "                k == \"indexer_quant_type\" or k.endswith(\".indexer.quant_type\")",
+          "            ):",
+          "                extra_quant_dict[k] = \"INT8_DYNAMIC\""
+        ]
+      ]
+    ]
+  }
+}
