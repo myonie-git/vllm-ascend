@@ -8,8 +8,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import dawn, joint, ppl, probe, runtime, split
-from .policy import DAWN, JOINT, PROBES, PROFILES, TOKEN_POLICIES, make_case, token_plan
+from . import dawn, day, joint, ppl, probe, runtime, split
+from .policy import DAWN, DAY, JOINT, PROBES, PROFILES, TOKEN_POLICIES, make_case, token_plan
 from .server import serving
 
 
@@ -46,7 +46,7 @@ def arguments():
         parser = sub.add_parser(name, parents=[server] if name == "run" else [])
         if name == "check":
             parser.add_argument("--model", type=Path)
-        parser.add_argument("--agent-data", type=Path, help="Local, visible turns only (joint-dawn)")
+        parser.add_argument("--agent-data", type=Path, help="Local visible turns (joint-dawn / joint-day)")
         parser.add_argument("--data", type=Path, required=True)
         parser.add_argument("--suite", choices=["quick", "wiki", "paired", "windows", *PROBES], default="quick")
     parser.add_argument("--profiles", nargs="+", choices=PROFILES, help="quick: fake only; wiki/paired: bf16 fake real")
@@ -54,20 +54,23 @@ def arguments():
     parser.add_argument("--repeats", type=int, help="quick: 2 in one service; wiki/paired: 1")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--split-until", type=float, help="Unix time to stop before the next diagnostic sample")
-    parser.add_argument("--until", type=datetime.fromisoformat, help="Dawn end time with UTC offset, reserve 30 min")
+    parser.add_argument("--until", type=datetime.fromisoformat, help="End time with UTC offset, reserve 30 min")
     parser.add_argument("--after-joint", type=Path, help="Require all four joint-night completions")
     parser.add_argument("--wait-joint", action="store_true", help="Wait for joint-night markers until the soft stop")
     args = p.parse_args()
     if args.cmd in ("check", "run"):
-        if args.suite == DAWN:
-            if not args.model:
-                p.error("joint-dawn needs --model for the fixed prefix tokenizer")
-        elif args.agent_data is not None or (args.cmd == "run" and (args.until or args.after_joint or args.wait_joint)):
-            p.error("Use --agent-data, --until and --after-joint only with joint-dawn")
+        if args.suite == DAWN and not args.model:
+            p.error("joint-dawn needs --model for the fixed prefix tokenizer")
+        if args.suite == DAY and not args.agent_data:
+            p.error("joint-day needs --agent-data from the preceding run")
+        if args.suite not in (DAWN, DAY) and (args.agent_data or (args.cmd == "run" and args.until)):
+            p.error("Use --agent-data and --until only with joint-dawn or joint-day")
     if args.cmd == "run":
-        if args.suite == DAWN:
+        if args.suite != DAWN and (args.after_joint or args.wait_joint):
+            p.error("Use --after-joint and --wait-joint only with joint-dawn")
+        if args.suite in (DAWN, DAY):
             if args.split_until is not None or not args.until or args.until.utcoffset() is None:
-                p.error("Use --until with an explicit timezone for joint-dawn")
+                p.error("Use --until with an explicit timezone for the queue")
             args.split_until = args.until.timestamp() - 30 * 60
             if args.wait_joint and (not args.after_joint or not (args.after_joint / "joint-night.json").is_file()):
                 p.error("--wait-joint needs --after-joint pointing to a started joint-night root")
@@ -104,8 +107,8 @@ def main():
         return ppl.report(args.out)
     rows = []
     if args.cmd in ("check", "run"):
-        if args.suite == DAWN:
-            rows = dawn.samples(args)
+        if args.suite in (DAWN, DAY):
+            rows = (day if args.suite == DAY else dawn).samples(args)
         elif args.suite in JOINT:
             rows = joint.samples(args.data, args.suite)
         elif args.suite in PROBES:
@@ -130,7 +133,7 @@ def main():
                 raise ValueError("Token policies require single-client eager windows")
             for row in rows:
                 token_plan(profile, row)
-    if args.cmd == "run" and args.suite == DAWN and not dawn_ready(args):
+    if args.cmd == "run" and args.suite in (DAWN, DAY) and not dawn_ready(args):
         print("Soft stop: less than 30 minutes remain. No service started.")
         return
     args.model = args.model.resolve()
@@ -172,7 +175,9 @@ def main():
     measure = (
         joint.measure
         if args.suite in JOINT
-        else {"probe": probe.measure, "split": split.measure, DAWN: dawn.measure}.get(args.suite, ppl.measure)
+        else {"probe": probe.measure, "split": split.measure, DAWN: dawn.measure, DAY: day.measure}.get(
+            args.suite, ppl.measure
+        )
     )
     for profile in args.profiles:
         folder = root / profile

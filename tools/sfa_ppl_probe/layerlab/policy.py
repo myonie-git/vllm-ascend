@@ -56,7 +56,8 @@ MIXED = MappingProxyType({**MIXED_V1, **D_SINGLE, **D_REVERSE, **D_LEAVE, **D_EX
 PACKED_PROFILES = tuple(MIXED)
 JOINT = ("joint-wiki", "joint-scan", "joint-cross", "joint-kv", "joint-smoke")
 DAWN = "joint-dawn"
-PROBES = ("probe", "split", *JOINT, DAWN)
+DAY = "joint-day"
+PROBES = ("probe", "split", *JOINT, DAWN, DAY)
 SPLIT_STEP = 16
 PROFILES = (*MATCHED, "real", "stock", "c8", *RESTORE, *TOKEN_POLICIES, *PACKED_PROFILES, *PROBES)
 

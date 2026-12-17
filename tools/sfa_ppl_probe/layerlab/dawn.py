@@ -1,6 +1,5 @@
 """One extra eager service. Fixed targets, book/repository clusters and message-level controls."""
 
-import csv
 import json
 from collections import defaultdict
 
@@ -8,7 +7,6 @@ import prepare
 
 from . import joint, ppl
 from .policy import DAWN
-from .runtime import write_json
 
 SIZES = (2048, 8192, 16384, 32768)
 HISTORIES = SIZES[:-1]
@@ -146,7 +144,7 @@ def samples(args):
     return rows
 
 
-def matched(root, stages):
+def matched(root, stages, *, baseline=None, suite=DAWN):
     """Compare only overlapping target IDs; each treatment gets its own clean and fake."""
     from review_mech import contrast
 
@@ -160,7 +158,9 @@ def matched(root, stages):
     results = []
     for corpus, groups in data.items():
         for tag, treatment in groups.items():
-            if tag.startswith("insert"):
+            if baseline:
+                ref = baseline
+            elif tag.startswith("insert"):
                 ref = tag.replace("insert", "placebo")
             elif "original" in groups:
                 ref = "original"
@@ -182,7 +182,7 @@ def matched(root, stages):
                     continue
                 label = f"{tag} minus {ref}: excess {arm}"
                 results.append(
-                    contrast(DAWN, corpus, "nll", values, label, ("a:" + arm, "b:clean"), ("b:" + arm, "a:clean"))
+                    contrast(suite, corpus, "nll", values, label, ("a:" + arm, "b:clean"), ("b:" + arm, "a:clean"))
                 )
     if results:
         ppl.export(root / "matched.csv", results)
@@ -191,13 +191,9 @@ def matched(root, stages):
 def measure(profile, folder, model, rows, args, run):
     stages = {}
     for name, group, arms in batches(rows):
-        root = folder.parent / name
-        if not (root / "done.json").exists():
-            print(f"Starting {name}", flush=True)
-            if not joint.measure(name, root / "scores", model, group, args, run, arms=arms, cluster=True):
-                return False
-            write_json(root / "done.json", {"requests": len(group) * len(arms)})
-        with (root / "by_doc.csv").open() as f:
-            stages[name] = list(csv.DictReader(f))
+        records = joint.run_stage(folder.parent / name, name, model, group, args, run, arms)
+        if records is None:
+            return False
+        stages[name] = records
         matched(folder.parent, stages)
     return True

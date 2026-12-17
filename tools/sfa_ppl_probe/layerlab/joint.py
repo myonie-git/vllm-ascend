@@ -1,5 +1,6 @@
 """Layer × position experiments: one eager service, request-scoped interventions."""
 
+import csv
 import json
 import math
 import time
@@ -22,7 +23,7 @@ BUDGETS = (1, 2, 4, 16, 32)
 class Arm:
     name: str
     layers: tuple = ALL
-    positions: tuple | None = FIRST  # None = all positions
+    positions: tuple | slice | None = FIRST  # None = all positions
     mode: str = "bf16"  # reverse: quantize only the indicated cells
 
 
@@ -82,7 +83,7 @@ def samples(path, suite):
 
 def plan_for(arm, sample, rep):
     n = len(sample.ids)
-    slots = arm.positions
+    slots = range(n)[arm.positions] if isinstance(arm.positions, slice) else arm.positions
     if arm.mode == "random":
         # Match budgets within the history for fixed targets, or the full 2048 positions for Wiki.
         pool = sample.start if sample.cohort else n
@@ -171,14 +172,18 @@ def score(sample, plan, model, args, session):
     )
 
 
-def report(root, records):
+def report(root, records, references=()):
     """Only publish complete passes; compare paired arms with the same background and target."""
     if not records:
         return
     groups = defaultdict(list)
     for row in records:
         groups[row["corpus"], row["rep"], row["arm"]].append(row)
-    means = {key: fmean(r["nll"] for r in rows) for key, rows in groups.items()}
+    # Borrowed baselines only set the denominator; never count them as new requests.
+    baselines = defaultdict(list)
+    for row in references:
+        baselines[row["corpus"], row["rep"], row["arm"]].append(row)
+    means = {key: fmean(r["nll"] for r in rows) for key, rows in (baselines | groups).items()}
     summary = []
     for (corpus, rep, name), group in groups.items():
         ref = means[corpus, rep, "clean"]
@@ -239,7 +244,7 @@ def paired(root, records, suite, *, cluster=False):
         ppl.export(root / "contrasts.csv", comparisons)
 
 
-def measure(profile, folder, model, rows, args, run, *, arms=None, cluster=False):
+def measure(profile, folder, model, rows, args, run, *, arms=None, cluster=False, references=()):
     records = []
     for arm in ARMS[profile] if arms is None else arms:
         for rep in range(1, args.repeats + 1):
@@ -258,7 +263,8 @@ def measure(profile, folder, model, rows, args, run, *, arms=None, cluster=False
                 else:
                     if args.split_until is not None and time.time() >= args.split_until:
                         print(f"Soft stop before {profile}/{arm.name}/{rep}/{sample.key}", flush=True)
-                        paired(folder.parent, records, profile, cluster=cluster)
+                        if records:
+                            paired(folder.parent, [*references, *records], profile, cluster=cluster)
                         return False
                     row = score(sample, plan, model, args, run)
                     write_json(path, dict(identity=identity, score=row))
@@ -266,7 +272,23 @@ def measure(profile, folder, model, rows, args, run, *, arms=None, cluster=False
                         print(f"{profile}/{arm.name} rep {rep}: {index}/{len(rows)}", flush=True)
                 batch.append(row)
             records.extend(batch)
-            report(folder.parent, records)
+            report(folder.parent, records, references)
             print(f"Complete: {profile}/{arm.name} rep {rep}, see summary.csv", flush=True)
-    paired(folder.parent, records, profile, cluster=cluster)
+    paired(folder.parent, [*references, *records], profile, cluster=cluster)
     return True
+
+
+def run_stage(root, name, model, rows, args, run, arms, references=()):
+    """Resume one stage of a single-service queue. Only return complete, paired rows."""
+    expected = len(arms) * len(rows) * args.repeats
+    marker = root / "done.json"
+    if not marker.exists():
+        print(f"Starting {name} ({expected} requests)", flush=True)
+        if not measure(name, root / "scores", model, rows, args, run, arms=arms, cluster=True, references=references):
+            return None
+        write_json(marker, {"requests": expected})
+    with (root / "by_doc.csv").open() as f:
+        results = list(csv.DictReader(f))
+    if len(results) != expected or json.loads(marker.read_text())["requests"] != expected:
+        raise ValueError(f"Incomplete results for {name}")
+    return results

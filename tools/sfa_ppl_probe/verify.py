@@ -11,7 +11,7 @@ from types import SimpleNamespace as Obj
 from unittest.mock import patch
 
 import torch
-from layerlab import joint, joint_worker, policy, ppl, probe, replay, runtime, split
+from layerlab import day, joint, joint_worker, policy, ppl, probe, replay, runtime, split
 
 
 def load(name, path):
@@ -198,7 +198,7 @@ def check_joint():
             patch.dict(sys.modules, {"sfa_case": case, "torch_npu": Obj(npu_dynamic_block_quant=block_quant)}),
             patch.object(torch.distributed, "get_rank", return_value=0),
         ):
-            for arm in (*joint.WIKI, *joint.SCAN):
+            for arm in (*joint.WIKI, *joint.SCAN, *day.MAIN, *day.REVERSE, *day.INTERACTION):
                 plan = joint.plan_for(arm, sample, 1)
                 runtime.write_json(root / "active.json", plan)
                 for start in (0, 32):

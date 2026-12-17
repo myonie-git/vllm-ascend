@@ -90,13 +90,22 @@ def paired(stage, path):
                 yield result
 
 
-def review_dawn(run, out):
+def review_dawn(run, out, *, day=False):
     """Do not transfer per-session CSVs, logs, manifests, prompts or working files."""
     out.mkdir(parents=True, exist_ok=False)
-    names = ("long2", "agent2", "long8", "prefix", "agent8", "agent16", "repeat", "long16", "long32")
-    paths = [Path(stage) / name for stage in names for name in ("summary.csv", "contrasts.csv")]
+    if day:
+        from layerlab.day import STAGES
+
+        paths = [Path(stage) / name for stage in STAGES for name in ("summary.csv", "contrasts.csv", "effects.csv")]
+        paths.append(Path("matched.csv"))
+        for stage in STAGES:
+            if not (run / stage / "done.json").is_file():
+                print(f"Incomplete stage: {stage}. Only completed passes, if any, are available.")
+    else:
+        names = ("long2", "agent2", "long8", "prefix", "agent8", "agent16", "repeat", "long16", "long32")
+        paths = [Path("matched.csv"), *(Path(s) / n for s in names for n in ("summary.csv", "contrasts.csv"))]
     count = 0
-    for path in [Path("matched.csv"), *paths]:
+    for path in paths:
         src = run / path
         if src.is_file() and src.resolve().is_relative_to(run.resolve()):
             dst = out / path
@@ -104,8 +113,8 @@ def review_dawn(run, out):
             shutil.copyfile(src, dst)
             count += 1
     if not count:
-        raise ValueError("No dawn results")
-    print(f"Dawn aggregate CSVs: {count}; verify complete arms before export.")
+        raise ValueError("No aggregate results")
+    print(f"Aggregate CSVs: {count}/{len(paths)}; verify complete arms before export.")
 
 
 def review(run, previous, out, *, joint=False):
@@ -152,9 +161,10 @@ if __name__ == "__main__":
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--joint", action="store_true", help="Collect only layer x token aggregate and paired CSVs")
     mode.add_argument("--dawn", action="store_true", help="Collect only aggregate dawn CSVs")
+    mode.add_argument("--day", action="store_true", help="Collect aggregate position-zero CSVs only")
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
-    if args.dawn:
-        review_dawn(args.run, args.out)
+    if args.dawn or args.day:
+        review_dawn(args.run, args.out, day=args.day)
     else:
         review(args.run, args.previous, args.out, joint=args.joint)
