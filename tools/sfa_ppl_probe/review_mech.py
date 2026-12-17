@@ -90,10 +90,19 @@ def paired(stage, path):
                 yield result
 
 
-def review_dawn(run, out, *, day=False):
+def review_dawn(run, out, *, day=False, dynamic=False):
     """Do not transfer per-session CSVs, logs, manifests, prompts or working files."""
     out.mkdir(parents=True, exist_ok=False)
-    if day:
+    if dynamic:
+        from layerlab.dynamic import STAGES
+
+        paths = [Path(stage) / name for stage in STAGES for name in ("summary.csv", "contrasts.csv", "tails.csv")]
+        paths.extend(Path(s) / n for s in ("main2", "main8", "holdout") for n in ("selection.csv", "timing.csv"))
+        paths.extend(Path("paired3") / n for n in ("contrasts.csv", "tails.csv"))
+        for stage in STAGES:
+            if not (run / stage / "done.json").is_file():
+                print(f"Incomplete stage: {stage}. Check the number of completed passes.")
+    elif day:
         from layerlab.day import STAGES
 
         paths = [Path(stage) / name for stage in STAGES for name in ("summary.csv", "contrasts.csv", "effects.csv")]
@@ -162,9 +171,10 @@ if __name__ == "__main__":
     mode.add_argument("--joint", action="store_true", help="Collect only layer x token aggregate and paired CSVs")
     mode.add_argument("--dawn", action="store_true", help="Collect only aggregate dawn CSVs")
     mode.add_argument("--day", action="store_true", help="Collect aggregate position-zero CSVs only")
+    mode.add_argument("--dynamic", action="store_true", help="Collect aggregate ranking and policy CSVs only")
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
-    if args.dawn or args.day:
-        review_dawn(args.run, args.out, day=args.day)
+    if args.dawn or args.day or args.dynamic:
+        review_dawn(args.run, args.out, day=args.day, dynamic=args.dynamic)
     else:
         review(args.run, args.previous, args.out, joint=args.joint)

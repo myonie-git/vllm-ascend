@@ -27,7 +27,7 @@ AGENT = (
 )
 
 
-def books(path):
+def books(path, *, holdout=False):
     docs = {"pg19": {}, "code": {}}
     with ppl.open_corpus(path) as src:
         for line in src:
@@ -47,6 +47,12 @@ def books(path):
             raise ValueError(f"No {corpus} documents; use the full ppl-main.jsonl[.gz]")
         for i, key in enumerate(sorted(group)):
             ids = group[key]
+            if holdout:
+                # Halfway between the first and second quarter endpoints; no reused scoring window.
+                end, n = 3 * len(ids) // 8, SIZES[1]
+                label = f"{corpus}_h{n - TARGET}"
+                yield ppl.Sample(f"{label}-d{i:03}-wX", ids[end - n : end], n - TARGET, label)
+                continue
             for j in range(WINDOWS):
                 end = (j + 1) * len(ids) // WINDOWS
                 for n in SIZES if j == 0 else SIZES[:2]:

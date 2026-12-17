@@ -122,16 +122,35 @@ def history_slots(sample, kind):
 
 
 def cells(plan):
+    if "layer_slots" in plan:
+        return sum(map(len, plan["layer_slots"]))
     return len(plan["layers"]) * (plan["n"] if plan["slots"] is None else len(plan["slots"]))
 
 
-def check_receipts(root, plan, tp):
+def check_receipts(root, plan, tp, *, observations=None):
     errors = []
+    expected_cuts = {}
     for rank, receipt in probe.receipts(root, plan, tp):
         start = touched = 0
         slots = plan["slots"]
         for chunk in receipt["chunks"]:
             end = start + chunk["count"]
+            if "layer_slots" in plan:
+                if (start, end) not in expected_cuts:
+                    hits = [[p for p in row if start <= p < end] for row in plan["layer_slots"]]
+                    expected_cuts[start, end] = (
+                        fingerprint(hits),
+                        sum(map(len, hits)),
+                        [i for i, h in enumerate(hits) if h],
+                    )
+                if (
+                    end <= start
+                    or (chunk["hits_sha"], chunk["selected"], chunk["touched"]) != expected_cuts[start, end]
+                ):
+                    raise RuntimeError(f"Incorrect layer-specific mask on rank {rank} at {start}")
+                touched += chunk["selected"]
+                start = end
+                continue
             expected = chunk["count"] if slots is None else sum(start <= x < end for x in slots)
             if (
                 end <= start
@@ -143,6 +162,8 @@ def check_receipts(root, plan, tp):
             start = end
         if start != plan["n"] or touched != cells(plan):
             raise RuntimeError(f"Incomplete joint coverage on rank {rank}")
+        if observations is not None:
+            observations.append(receipt["observation"])
         if plan["mode"] in ("k", "v", "kv"):
             error = float(receipt["replay_error"])
             if not math.isfinite(error):
@@ -152,6 +173,7 @@ def check_receipts(root, plan, tp):
 
 
 def score(sample, plan, model, args, session):
+    start = time.monotonic()
     write_json(session / "active.json", plan)
     payload = dict(model=model, prompt=sample.ids, max_tokens=1, temperature=0, prompt_logprobs=1, stream=False)
     answer = ppl.fetch(args.port, "completions", payload, args.timeout)
@@ -169,6 +191,7 @@ def score(sample, plan, model, args, session):
         tail256=-fmean(lp[-256:]),
         selected_cells=cells(plan),
         replay_max_rel_l2=error,
+        request_s=time.monotonic() - start,
     )
 
 
@@ -186,8 +209,9 @@ def report(root, records, references=()):
     means = {key: fmean(r["nll"] for r in rows) for key, rows in (baselines | groups).items()}
     summary = []
     for (corpus, rep, name), group in groups.items():
-        ref = means[corpus, rep, "clean"]
+        ref = means.get((corpus, rep, "clean"))
         fake = means.get((corpus, rep, "fake"))
+        gap = fake is not None and ref is not None and fake > ref
         nll = means[corpus, rep, name]
         mode = group[0]["mode"]
         n, count = group[0]["n"], group[0]["selected_cells"]
@@ -202,12 +226,10 @@ def report(root, records, references=()):
                 nll=nll,
                 ppl=math.exp(nll),
                 tail256=fmean(r["tail256"] for r in group),
-                excess_vs_clean=nll - ref,
+                excess_vs_clean=nll - ref if ref is not None else None,
                 gain_vs_fake=fake - nll if fake is not None and not reverse else None,
-                gap_closed_pct=100 * (fake - nll) / (fake - ref)
-                if fake is not None and fake > ref and not reverse
-                else None,
-                gap_lost_pct=100 * (nll - ref) / (fake - ref) if fake is not None and fake > ref and reverse else None,
+                gap_closed_pct=100 * (fake - nll) / (fake - ref) if gap and not reverse else None,
+                gap_lost_pct=100 * (nll - ref) / (fake - ref) if gap and reverse else None,
                 mode=mode,
                 selected_cells=count,
                 selected_pct=100 * count / (N * n),
@@ -227,7 +249,7 @@ def paired(root, records, suite, *, cluster=False):
             key = row["id"], row["rep"]
             if cluster:
                 key = row["id"].partition("-w")[0], key
-            data[row["corpus"], metric][row["arm"]][key] = row[metric]
+            data[row["corpus"], metric][row["arm"]][key] = float(row[metric])
     comparisons = []
     for (corpus, metric), values in data.items():
         for arm in values:
@@ -236,6 +258,8 @@ def paired(root, records, suite, *, cluster=False):
                 refs.append(arm.partition("-")[0] + "-first8")
             if suite == "joint-kv":
                 refs.extend(["repeat", arm.partition("-")[0] + "-reverse"])
+            if "static8" in values or "static32" in values:
+                refs.extend(["static8", "hybrid8", "static32", "hybrid32", "static1"])
             for ref in refs:
                 if ref == arm or ref not in values or values[arm].keys() != values[ref].keys():
                     continue
@@ -244,16 +268,18 @@ def paired(root, records, suite, *, cluster=False):
         ppl.export(root / "contrasts.csv", comparisons)
 
 
-def measure(profile, folder, model, rows, args, run, *, arms=None, cluster=False, references=()):
+def measure(
+    profile, folder, model, rows, args, run, *, arms=None, cluster=False, references=(), planner=plan_for, first_rep=1
+):
     records = []
     for arm in ARMS[profile] if arms is None else arms:
-        for rep in range(1, args.repeats + 1):
+        for rep in range(first_rep, first_rep + args.repeats):
             dest = folder / arm.name / f"rep-{rep}"
             dest.mkdir(parents=True, exist_ok=True)
             batch = []
             for index, sample in enumerate(rows, 1):
                 path = dest / (sample.key + ".json")
-                plan = plan_for(arm, sample, rep)
+                plan = planner(arm, sample, rep)
                 identity = fingerprint((sample.manifest(), plan))
                 if path.exists():
                     item = json.loads(path.read_text())
@@ -278,13 +304,25 @@ def measure(profile, folder, model, rows, args, run, *, arms=None, cluster=False
     return True
 
 
-def run_stage(root, name, model, rows, args, run, arms, references=()):
+def run_stage(root, name, model, rows, args, run, arms, references=(), *, planner=plan_for, first_rep=1):
     """Resume one stage of a single-service queue. Only return complete, paired rows."""
     expected = len(arms) * len(rows) * args.repeats
     marker = root / "done.json"
     if not marker.exists():
         print(f"Starting {name} ({expected} requests)", flush=True)
-        if not measure(name, root / "scores", model, rows, args, run, arms=arms, cluster=True, references=references):
+        if not measure(
+            name,
+            root / "scores",
+            model,
+            rows,
+            args,
+            run,
+            arms=arms,
+            cluster=True,
+            references=references,
+            planner=planner,
+            first_rep=first_rep,
+        ):
             return None
         write_json(marker, {"requests": expected})
     with (root / "by_doc.csv").open() as f:

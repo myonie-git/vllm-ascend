@@ -16,11 +16,17 @@ def samples(path):
     return [ppl.Sample(row.key, row.ids[:TOKENS]) for row in ppl.select(path, "quick")]
 
 
+def receipt_plan(plan):
+    # Avoid duplicating up to 78 x 32 positions in each worker's receipt.
+    return {"plan_sha": fingerprint(plan)} if "layer_slots" in plan else plan
+
+
 def receipts(run, plan, tp):
+    expected = receipt_plan(plan)
     for rank in range(tp):
         receipt = json.loads((run / f"probe-{rank}.json").read_text())
-        if receipt["plan"] != plan or receipt["layers"] != N:
-            raise RuntimeError(f"Stale layer probe on rank {rank}: {plan}")
+        if receipt["plan"] != expected or receipt["layers"] != N:
+            raise RuntimeError(f"Stale layer probe on rank {rank}: {expected}")
         yield rank, receipt
 
 

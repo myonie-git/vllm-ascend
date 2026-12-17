@@ -61,7 +61,7 @@ def batches(rows):
     yield "shift32", [r for r in rows if r.cohort.startswith("shift_")], PREFIX, 1
 
 
-def samples(args):
+def primary(args):
     rows = [
         ppl.Sample(x["id"], x["prompt_token_ids"], x["meta"]["score_from"], x["meta"]["cohort"])
         for x in prepare.frozen(args.data, 48, [1792])
@@ -71,6 +71,11 @@ def samples(args):
     counts = Counter(r.cohort for r in rows)
     if counts != SHORT | LONG:
         raise ValueError(f"Expected the full public corpus and previous 24/16 agent samples; got {dict(counts)}")
+    return rows
+
+
+def samples(args):
+    rows = primary(args)
     rows.extend(list(shift_samples(rows)))
     total = 0
     for name, group, arms, reps in batches(rows):

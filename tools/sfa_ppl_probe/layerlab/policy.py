@@ -57,7 +57,8 @@ PACKED_PROFILES = tuple(MIXED)
 JOINT = ("joint-wiki", "joint-scan", "joint-cross", "joint-kv", "joint-smoke")
 DAWN = "joint-dawn"
 DAY = "joint-day"
-PROBES = ("probe", "split", *JOINT, DAWN, DAY)
+DYNAMIC = ("joint-dynamic", "joint-dynamic-smoke")
+PROBES = ("probe", "split", *JOINT, DAWN, DAY, *DYNAMIC)
 SPLIT_STEP = 16
 PROFILES = (*MATCHED, "real", "stock", "c8", *RESTORE, *TOKEN_POLICIES, *PACKED_PROFILES, *PROBES)
 

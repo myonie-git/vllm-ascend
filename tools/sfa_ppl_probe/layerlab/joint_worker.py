@@ -4,7 +4,7 @@ import torch
 
 from . import probe
 from .policy import N
-from .runtime import write_json
+from .runtime import fingerprint, write_json
 
 
 def c8_roundtrip(latent):
@@ -33,6 +33,26 @@ def begin(plan, rows, positions, chunks, device):
     if not torch.equal(positions.flatten()[:count].cpu(), expected):
         raise RuntimeError("Joint probe requires contiguous absolute request positions")
     slots = plan["slots"]
+    if "layer_slots" in plan:
+        # One transfer per chunk, even when different layers hit different chunks.
+        hits = [[p for p in row if start <= p < start + count] for row in plan["layer_slots"]]
+        bits = torch.zeros((N, rows), dtype=torch.bool, device="cpu")
+        points = [(i, p - start) for i, row in enumerate(hits) for p in row]
+        if points:
+            layer_ids, offsets = zip(*points)
+            bits[list(layer_ids), list(offsets)] = True
+        chunks.append(
+            dict(
+                next=0,
+                rows=rows,
+                count=count,
+                selected=len(points),
+                mask=bits.to(device).unsqueeze(-1),
+                hits=hits,
+                touched=[],
+            )
+        )
+        return
     chosen = None if slots is None else [x - start for x in slots if start <= x < start + count]
     mask = None
     if chosen:
@@ -57,9 +77,12 @@ def choose_rows(layer, root, rank, plan, i, clean, decoded, positions):
     mode = plan["mode"]
     clean_background = mode in ("reverse", "k", "v", "kv")
     background = clean if clean_background else decoded
-    if i not in plan["layers"] or not chunk["selected"]:
+    if i not in plan["layers"] or not chunk["selected"] or ("hits" in chunk and not chunk["hits"][i]):
         return background
     chunk["touched"].append(i)
+    if mode == "observe":
+        layer._probe_step = (root, rank, plan, chunks, i, clean)
+        return clean
     if mode in ("k", "v", "kv"):
         if n != plan["n"] or n != probe.TOKENS:
             raise RuntimeError("History K/V replay requires one 1024-token prefill")
@@ -68,9 +91,10 @@ def choose_rows(layer, root, rank, plan, i, clean, decoded, positions):
     selected = decoded if clean_background else clean
     if mode == "c8":
         selected = (c8_roundtrip(clean[0]), clean[1])
-    if chunk["mask"] is None:
+    mask = chunk["mask"][i] if "hits" in chunk else chunk["mask"]
+    if mask is None:
         return selected
-    return tuple(torch.where(chunk["mask"], x, y) for x, y in zip(selected, background))
+    return tuple(torch.where(mask, x, y) for x, y in zip(selected, background))
 
 
 def history_delta(layer, plan, pair, q, q_pe, indices, output):
@@ -95,11 +119,25 @@ def history_delta(layer, plan, pair, q, q_pe, indices, output):
 def finish(layer, q, q_pe, indices, output):
     root, rank, plan, chunks, i, pair = layer._probe_step
     layer._probe_step = None
-    if pair:
+    observation = None
+    if plan["mode"] == "observe":
+        from .importance import collect
+
+        observation = collect(plan, chunks, i, pair, q, q_pe, indices, output, layer.scale, rank)
+    elif pair:
         output, error = history_delta(layer, plan, pair, q, q_pe, indices, output)
         chunks[-1]["replay_error"] = error
     if i == N - 1 and sum(c["count"] for c in chunks) == plan["n"]:
-        stats = [{key: c[key] for key in ("count", "selected", "touched")} for c in chunks]
-        receipt = dict(plan=plan, layers=N, chunks=stats, replay_error=chunks[0].get("replay_error"))
+        stats = []
+        for chunk in chunks:
+            item = {key: chunk[key] for key in ("count", "selected", "touched")}
+            if "hits" in chunk:
+                item["hits_sha"] = fingerprint(chunk["hits"])
+            stats.append(item)
+        receipt = dict(
+            plan=probe.receipt_plan(plan), layers=N, chunks=stats, replay_error=chunks[0].get("replay_error")
+        )
+        if observation is not None:
+            receipt["observation"] = observation
         write_json(root / f"probe-{rank}.json", receipt)
     return output

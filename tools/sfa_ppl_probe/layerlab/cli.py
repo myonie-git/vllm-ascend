@@ -8,8 +8,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import dawn, day, joint, ppl, probe, runtime, split
-from .policy import DAWN, DAY, JOINT, PROBES, PROFILES, TOKEN_POLICIES, make_case, token_plan
+from . import dawn, day, dynamic, joint, ppl, probe, runtime, split
+from .policy import DAWN, DAY, DYNAMIC, JOINT, PROBES, PROFILES, TOKEN_POLICIES, make_case, token_plan
 from .server import serving
 
 
@@ -17,7 +17,7 @@ def joint_finished(root):
     return all((root / stage / stage / "done.json").is_file() for stage in JOINT if stage != "joint-smoke")
 
 
-def dawn_ready(args):
+def queue_ready(args):
     """Wait before touching the runtime. The preceding service writes its marker after stop()."""
     if args.wait_joint:
         print("Waiting for all four joint-night services to finish (no devices reserved).", flush=True)
@@ -46,7 +46,7 @@ def arguments():
         parser = sub.add_parser(name, parents=[server] if name == "run" else [])
         if name == "check":
             parser.add_argument("--model", type=Path)
-        parser.add_argument("--agent-data", type=Path, help="Local visible turns (joint-dawn / joint-day)")
+        parser.add_argument("--agent-data", type=Path, help="Local visible turns for fixed-target queues")
         parser.add_argument("--data", type=Path, required=True)
         parser.add_argument("--suite", choices=["quick", "wiki", "paired", "windows", *PROBES], default="quick")
     parser.add_argument("--profiles", nargs="+", choices=PROFILES, help="quick: fake only; wiki/paired: bf16 fake real")
@@ -61,14 +61,14 @@ def arguments():
     if args.cmd in ("check", "run"):
         if args.suite == DAWN and not args.model:
             p.error("joint-dawn needs --model for the fixed prefix tokenizer")
-        if args.suite == DAY and not args.agent_data:
-            p.error("joint-day needs --agent-data from the preceding run")
-        if args.suite not in (DAWN, DAY) and (args.agent_data or (args.cmd == "run" and args.until)):
-            p.error("Use --agent-data and --until only with joint-dawn or joint-day")
+        if args.suite in (DAY, *DYNAMIC) and not args.agent_data:
+            p.error(f"{args.suite} needs --agent-data from the preceding run")
+        if args.suite not in (DAWN, DAY, *DYNAMIC) and (args.agent_data or (args.cmd == "run" and args.until)):
+            p.error("Use --agent-data and --until only with a fixed-target queue")
     if args.cmd == "run":
         if args.suite != DAWN and (args.after_joint or args.wait_joint):
             p.error("Use --after-joint and --wait-joint only with joint-dawn")
-        if args.suite in (DAWN, DAY):
+        if args.suite in (DAWN, DAY, *DYNAMIC):
             if args.split_until is not None or not args.until or args.until.utcoffset() is None:
                 p.error("Use --until with an explicit timezone for the queue")
             args.split_until = args.until.timestamp() - 30 * 60
@@ -107,7 +107,9 @@ def main():
         return ppl.report(args.out)
     rows = []
     if args.cmd in ("check", "run"):
-        if args.suite in (DAWN, DAY):
+        if args.suite in DYNAMIC:
+            rows = dynamic.samples(args)
+        elif args.suite in (DAWN, DAY):
             rows = (day if args.suite == DAY else dawn).samples(args)
         elif args.suite in JOINT:
             rows = joint.samples(args.data, args.suite)
@@ -133,7 +135,7 @@ def main():
                 raise ValueError("Token policies require single-client eager windows")
             for row in rows:
                 token_plan(profile, row)
-    if args.cmd == "run" and args.suite in (DAWN, DAY) and not dawn_ready(args):
+    if args.cmd == "run" and args.suite in (DAWN, DAY, *DYNAMIC) and not queue_ready(args):
         print("Soft stop: less than 30 minutes remain. No service started.")
         return
     args.model = args.model.resolve()
@@ -172,13 +174,10 @@ def main():
         runtime.write_json(path, protocol)
     if json.loads(path.read_text()) != protocol:
         raise ValueError("Changed model/inputs/code/chunk/flags. Choose a new --out.")
-    measure = (
-        joint.measure
-        if args.suite in JOINT
-        else {"probe": probe.measure, "split": split.measure, DAWN: dawn.measure, DAY: day.measure}.get(
-            args.suite, ppl.measure
-        )
-    )
+    handlers = {"probe": probe.measure, "split": split.measure, DAWN: dawn.measure, DAY: day.measure}
+    handlers.update(dict.fromkeys(JOINT, joint.measure))
+    handlers.update(dict.fromkeys(DYNAMIC, dynamic.measure))
+    measure = handlers.get(args.suite, ppl.measure)
     for profile in args.profiles:
         folder = root / profile
         if folder.exists() and not args.resume:

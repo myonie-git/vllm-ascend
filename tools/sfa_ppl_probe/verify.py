@@ -11,7 +11,7 @@ from types import SimpleNamespace as Obj
 from unittest.mock import patch
 
 import torch
-from layerlab import day, joint, joint_worker, policy, ppl, probe, replay, runtime, split
+from layerlab import day, dynamic, importance, joint, joint_worker, policy, ppl, probe, replay, runtime, split
 
 
 def load(name, path):
@@ -189,7 +189,16 @@ def check_joint():
     clean = (torch.full((32, 512), 9.0).bfloat16(), torch.full((32, 64), 7.0).bfloat16())
     decoded = tuple(torch.zeros_like(x) for x in clean)
     c8 = torch.arange(1, 5).repeat_interleave(128).bfloat16()
-    sample = ppl.Sample("probe", list(range(64)))
+    sample = ppl.Sample("probe", list(range(64)), 56)
+    other = ppl.Sample("other", list(range(64)), 56)
+    bank = {
+        r.key: {"top": [[(i * 7 + j + k) % 56 for j in range(32)] for i in policy.ALL]}
+        for k, r in enumerate((sample, other))
+    }
+    planner = dynamic.planner_for([sample, other], bank)
+    arms = (*joint.WIKI, *joint.SCAN, *day.MAIN, *day.REVERSE, *day.INTERACTION)
+    plans = [(a, joint.plan_for(a, sample, 1)) for a in arms]
+    plans.extend((a, planner(a, sample, 1)) for a in (*dynamic.MAIN, *dynamic.WIDE))
     layers = [Obj(layer_name=f"model.layers.{i}.attn", _ppl_route="joint-wiki") for i in policy.ALL]
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -198,8 +207,7 @@ def check_joint():
             patch.dict(sys.modules, {"sfa_case": case, "torch_npu": Obj(npu_dynamic_block_quant=block_quant)}),
             patch.object(torch.distributed, "get_rank", return_value=0),
         ):
-            for arm in (*joint.WIKI, *joint.SCAN, *day.MAIN, *day.REVERSE, *day.INTERACTION):
-                plan = joint.plan_for(arm, sample, 1)
+            for arm, plan in plans:
                 runtime.write_json(root / "active.json", plan)
                 for start in (0, 32):
                     pos = torch.arange(start, start + 32)
@@ -209,6 +217,8 @@ def check_joint():
                     for i, layer in enumerate(layers):
                         latent, rope = probe.choose(layer, clean, decoded, pos)
                         mask = keep if i in arm.layers else torch.zeros_like(keep)
+                        if "layer_slots" in plan:
+                            mask = torch.isin(pos, torch.tensor(plan["layer_slots"][i]))
                         if arm.mode == "reverse":
                             mask = ~mask
                         expected = c8 if arm.mode == "c8" else clean[0]
@@ -216,7 +226,56 @@ def check_joint():
                         assert torch.equal(rope, torch.where(mask[:, None], clean[1], decoded[1]))
                         probe.observe(layer, None, None, None, None, None)
                 joint.check_receipts(root, plan, 1)
-    print("CPU_JOINT_PASS: two chunks, layer and position selection, reverse, INT8 scale and PE")
+    print("CPU_JOINT_PASS: two chunks, per-layer masks, reverse, INT8 scale and PE")
+
+
+def check_importance():
+    """Check causal exposure, sparse LI, split query windows, TP max and mean mass."""
+    query = torch.zeros(2, 2, 4), torch.zeros(2, 2, 2)
+    keys = torch.ones(4, 4), torch.zeros(4, 2)
+    ids = torch.tensor([[0, 2, 3], [0, 3, -1]])
+    scores, mass, error = importance.local_scores(query, keys, ids, torch.ones_like(query[0]), 1)
+    assert scores.tolist() == [0.5, 0, 0.25, 0.5] and mass.tolist() == [0.5, 0, 0.25, 0.25] and not error
+
+    def reduce(matrix, op, group):
+        assert group == "cpu" and matrix.shape == (policy.N, 72)
+        if op == torch.distributed.ReduceOp.MAX:
+            matrix[:, 42] = 0.9
+        else:
+            assert op == torch.distributed.ReduceOp.SUM
+            matrix[:, 42] += 0.9
+            matrix[:, 70] += 0.1
+
+    layer = Obj(scale=1)
+    plan = joint.plan_for(
+        joint.Arm("rank-history", positions=None, mode="observe"), ppl.Sample("probe", list(range(72))), 1
+    )
+    plan.update(queries=64, tp=2)
+    tp = Obj(get_tp_group=lambda: Obj(cpu_group="cpu"))
+    with (
+        tempfile.TemporaryDirectory() as tmp,
+        patch.dict(sys.modules, {"vllm.distributed": tp}),
+        patch.object(torch.distributed, "get_world_size", return_value=2),
+        patch.object(torch.distributed, "get_rank", return_value=0),
+        patch.object(torch.distributed, "all_reduce", side_effect=reduce),
+    ):
+        root = Path(tmp)
+        clean = torch.ones(40, 4), torch.zeros(40, 2)
+        decoded = tuple(torch.zeros_like(x) for x in clean)
+        ids = torch.tensor([0, 1, -1]).expand(40, 3)
+        q, qr = torch.zeros(40, 2, 4), torch.zeros(40, 2, 2)
+        output = torch.ones_like(q)
+        for start in (0, 40):  # Last eight rows of the second chunk are padding.
+            for i in policy.ALL:
+                rows = joint_worker.choose_rows(
+                    layer, root, 0, plan, i, clean, decoded, torch.arange(start, start + 40)
+                )
+                assert rows is clean
+                assert joint_worker.finish(layer, q, qr, ids, output) is output
+        result = json.loads((root / "probe-0.json").read_text())["observation"]
+        assert all(row[:3] == [42, 0, 1] for row in result["top"])
+        assert all(abs(v - 0.95) < 1e-6 for v in result["mass8"]) and not result["replay_max_rel_l2"]
+    print("CPU_IMPORTANCE_PASS: causal exposure, padded chunks, TP reduction and stable ranking")
 
 
 def check_history_delta():
@@ -245,6 +304,7 @@ def exercise(source):
     check_probe(source)
     check_split()
     check_joint()
+    check_importance()
     check_history_delta()
     path = source / "quantization/methods/kv_cache/turboquant"
     load("probe_tq", path / "__init__.py")
