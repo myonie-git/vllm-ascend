@@ -8,9 +8,11 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import dawn, day, dynamic, factor, joint, ppl, probe, runtime, split
-from .policy import DAWN, DAY, DYNAMIC, FACTOR, JOINT, PROBES, PROFILES, TOKEN_POLICIES, make_case, token_plan
+from . import dawn, day, dynamic, factor, joint, ppl, probe, runtime, split, weekend
+from .policy import DAWN, DAY, DYNAMIC, FACTOR, JOINT, PROBES, PROFILES, TOKEN_POLICIES, WEEKEND, make_case, token_plan
 from .server import serving
+
+QUEUES = (DAWN, DAY, *DYNAMIC, *FACTOR, WEEKEND)
 
 
 def joint_finished(root):
@@ -49,6 +51,7 @@ def arguments():
             parser.add_argument("--prior-out", type=Path, help="New directory for the CPU-only dynamic reanalysis")
         parser.add_argument("--agent-data", type=Path, help="Local visible turns for fixed-target queues")
         parser.add_argument("--dynamic-run", type=Path, help="Read-only root of the completed joint-dynamic queue")
+        parser.add_argument("--factor-run", type=Path, help="Read-only root of the completed joint-factor queue")
         parser.add_argument(
             "--reprobe-missing", action="store_true", help="Allow missing history rankings to be regenerated locally"
         )
@@ -66,22 +69,30 @@ def arguments():
     if args.cmd in ("check", "run"):
         if args.suite == DAWN and not args.model:
             p.error("joint-dawn needs --model for the fixed prefix tokenizer")
-        if args.suite in FACTOR:
+        if args.suite == WEEKEND:
+            if not args.factor_run or args.reprobe_missing or (args.cmd == "check" and args.prior_out):
+                p.error("joint-weekend requires --factor-run; no --reprobe-missing or --prior-out")
+        elif args.factor_run:
+            p.error("--factor-run is only for joint-weekend")
+        if args.suite in (*FACTOR, WEEKEND):
             if not args.dynamic_run or (args.cmd == "run" and args.chunk != 1024):
-                p.error("joint-factor needs --dynamic-run and chunk 1024")
+                p.error(f"{args.suite} needs --dynamic-run and chunk 1024")
         elif args.dynamic_run or args.reprobe_missing or (args.cmd == "check" and args.prior_out):
             p.error("Use --dynamic-run and --reprobe-missing only with joint-factor suites")
-        if args.suite in (DAY, *DYNAMIC, *FACTOR) and not args.agent_data:
+        if args.suite in QUEUES and args.suite != DAWN and not args.agent_data:
             p.error(f"{args.suite} needs --agent-data from the preceding run")
-        if args.suite not in (DAWN, DAY, *DYNAMIC, *FACTOR) and (args.agent_data or (args.cmd == "run" and args.until)):
+        if args.suite not in QUEUES and (args.agent_data or (args.cmd == "run" and args.until)):
             p.error("Use --agent-data and --until only with a fixed-target queue")
     if args.cmd == "run":
         if args.suite != DAWN and (args.after_joint or args.wait_joint):
             p.error("Use --after-joint and --wait-joint only with joint-dawn")
-        if args.suite in (DAWN, DAY, *DYNAMIC, *FACTOR):
-            if args.split_until is not None or not args.until or args.until.utcoffset() is None:
+        if args.suite in QUEUES:
+            if args.suite == WEEKEND and args.until is None and args.split_until is None:
+                args.split_until = float("inf")
+            elif args.split_until is not None or not args.until or args.until.utcoffset() is None:
                 p.error("Use --until with an explicit timezone for the queue")
-            args.split_until = args.until.timestamp() - 30 * 60
+            else:
+                args.split_until = args.until.timestamp() - 30 * 60
             if args.wait_joint and (not args.after_joint or not (args.after_joint / "joint-night.json").is_file()):
                 p.error("--wait-joint needs --after-joint pointing to a started joint-night root")
             if args.after_joint:
@@ -117,7 +128,9 @@ def main():
         return ppl.report(args.out)
     rows = []
     if args.cmd in ("check", "run"):
-        if args.suite in FACTOR:
+        if args.suite == WEEKEND:
+            rows, args.prior, args.weekend_check = weekend.prepare(args)
+        elif args.suite in FACTOR:
             rows = dynamic.population(args)
             args.prior = factor.prepare(rows, args)
         elif args.suite in DYNAMIC:
@@ -155,7 +168,7 @@ def main():
                 raise ValueError("Token policies require single-client eager windows")
             for row in rows:
                 token_plan(profile, row)
-    if args.cmd == "run" and args.suite in (DAWN, DAY, *DYNAMIC, *FACTOR) and not queue_ready(args):
+    if args.cmd == "run" and args.suite in QUEUES and not queue_ready(args):
         print("Soft stop: less than 30 minutes remain. No service started.")
         return
     args.model = args.model.resolve()
@@ -190,10 +203,12 @@ def main():
         timeout=args.timeout,
     )
     path = root / "protocol.json"
-    if args.suite in FACTOR:
+    if args.suite in (*FACTOR, WEEKEND):
         if any(args.prior.protocol["runtime"][k] != env[2][k] for k in ("model", "source_fingerprint", "versions")):
             raise ValueError("Changed model, backend or versions since joint-dynamic")
         protocol["dynamic_signature"] = args.prior.signature()
+    if args.suite == WEEKEND:
+        protocol["weekend_audit"] = args.weekend_check
     if not path.exists():
         runtime.write_json(path, protocol)
     if json.loads(path.read_text()) != protocol:
@@ -202,6 +217,7 @@ def main():
     handlers.update(dict.fromkeys(JOINT, joint.measure))
     handlers.update(dict.fromkeys(DYNAMIC, dynamic.measure))
     handlers.update(dict.fromkeys(FACTOR, factor.measure))
+    handlers[WEEKEND] = weekend.measure
     measure = handlers.get(args.suite, ppl.measure)
     for profile in args.profiles:
         folder = root / profile

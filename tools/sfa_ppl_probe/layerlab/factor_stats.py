@@ -41,9 +41,8 @@ def progress(stage, records, rows, expected, until):
     if len(estimates) == len(sizes):
         p50, p90 = map(sum, zip(*estimates, strict=True))
         eta = f"score-only projection {p50 / 60:.1f}/{p90 / 60:.1f} min (median/P90)"
-    print(
-        f"{stage}: {len(records)}/{expected}, {eta}, {(until - time.time()) / 60:.1f} min until soft stop", flush=True
-    )
+    stop = "" if until == float("inf") else f", {(until - time.time()) / 60:.1f} min until soft stop"
+    print(f"{stage}: {len(records)}/{expected}, {eta}{stop}", flush=True)
 
 
 def estimate(stage, corpus, label, domains, *, draws=BOOTSTRAPS):
@@ -148,19 +147,23 @@ def summarize(root, rows, arms, records, masks, old):
     ppl.export(root / "contrasts.csv", contrasts)
     ppl.export(root / "tails.csv", summary)
     if root.name == "factor2":
-        previous = []
-        for corpus, keys in groups(rows).items():
-            failed = [k for k in keys if fmean(old[k, "static8", i] - old[k, "clean", i] for i in (1, 2)) > LIMIT]
-            for arm in arms[1:]:
-                previous.append(
-                    dict(
-                        corpus=corpus,
-                        arm=arm,
-                        prior_static_bad=len(failed),
-                        reproduced=sum(means[k, arm] - means[k, "clean"] > LIMIT for k in failed),
-                    )
+        ppl.export(root / "recheck.csv", recheck(rows, arms, old, means))
+
+
+def recheck(rows, arms, old, means):
+    previous = []
+    for corpus, keys in groups(rows).items():
+        failed = [k for k in keys if fmean(old[k, "static8", i] - old[k, "clean", i] for i in (1, 2)) > LIMIT]
+        for arm in arms[1:]:
+            previous.append(
+                dict(
+                    corpus=corpus,
+                    arm=arm,
+                    prior_static_bad=len(failed),
+                    reproduced=sum(means[k, arm] - means[k, "clean"] > LIMIT for k in failed),
                 )
-        ppl.export(root / "recheck.csv", previous)
+            )
+    return previous
 
 
 def audit(folder, rows, prior):

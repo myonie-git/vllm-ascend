@@ -59,7 +59,9 @@ DAWN = "joint-dawn"
 DAY = "joint-day"
 DYNAMIC = ("joint-dynamic", "joint-dynamic-smoke")
 FACTOR = ("joint-factor", "joint-factor-smoke", "joint-factor-core")
-PROBES = ("probe", "split", *JOINT, DAWN, DAY, *DYNAMIC, *FACTOR)
+WEEKEND = "joint-weekend"
+SCORE_CONTROLS = ("cap8", "sum64", "no-self")
+PROBES = ("probe", "split", *JOINT, DAWN, DAY, *DYNAMIC, *FACTOR, WEEKEND)
 SPLIT_STEP = 16
 PROFILES = (*MATCHED, "real", "stock", "c8", *RESTORE, *TOKEN_POLICIES, *PACKED_PROFILES, *PROBES)
 

@@ -239,11 +239,14 @@ def check_importance():
     ids = torch.tensor([[0, 2, 3], [0, 3, -1]])
     scores, mass, error = importance.local_scores(query, keys, ids, torch.ones_like(query[0]), 1)
     assert scores.tolist() == [0.5, 0, 0.25, 0.5] and mass.tolist() == [0.5, 0, 0.25, 0.25] and not error
+    variants, baseline, _ = importance.local_scores(query, keys, ids, torch.ones_like(query[0]), 1, controls=True)
+    assert variants.tolist() == [scores.tolist(), [0.125, 0, 0.0625, 0.0625], [0.5, 0, 0.25, 0.25], [0.5, 0, 0, 0]]
+    assert torch.equal(baseline, mass)
 
     def reduce(matrix, op, group):
-        assert group == "cpu" and matrix.shape == (policy.N, 72)
+        assert group == "cpu" and matrix.shape in ((policy.N, 72), (policy.N, 4, 72))
         if op == torch.distributed.ReduceOp.MAX:
-            matrix[:, 42] = 0.9
+            matrix[..., 42] = 0.9
         else:
             assert op == torch.distributed.ReduceOp.SUM
             matrix[:, 42] += 0.9
@@ -253,7 +256,7 @@ def check_importance():
     plan = joint.plan_for(
         joint.Arm("rank-history", positions=None, mode="observe"), ppl.Sample("probe", list(range(72))), 1
     )
-    plan.update(queries=64, tp=2)
+    plan.update(queries=64, tp=2, controls=True)
     tp = Obj(get_tp_group=lambda: Obj(cpu_group="cpu"))
     with (
         tempfile.TemporaryDirectory() as tmp,
@@ -277,6 +280,8 @@ def check_importance():
                 assert joint_worker.finish(layer, q, qr, ids, output) is output
         result = json.loads((root / "probe-0.json").read_text())["observation"]
         assert all(row[:3] == [42, 0, 1] for row in result["top"])
+        assert result["controls_sha"] == runtime.fingerprint(result["controls"])
+        assert all(result["controls"][a] == result["top"] for a in policy.SCORE_CONTROLS)
         assert all(abs(v - 0.95) < 1e-6 for v in result["mass8"]) and not result["replay_max_rel_l2"]
     print("CPU_IMPORTANCE_PASS: causal exposure, padded chunks, TP reduction and stable ranking")
 

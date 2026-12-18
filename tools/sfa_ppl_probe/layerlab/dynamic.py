@@ -12,7 +12,7 @@ from statistics import fmean, quantiles
 import prepare
 
 from . import dawn, day, joint, ppl
-from .policy import DYNAMIC, N
+from .policy import DYNAMIC, SCORE_CONTROLS, N
 from .runtime import fingerprint, write_json
 
 QUERIES = 64
@@ -148,10 +148,12 @@ def validate(item, history):
         raise ValueError("Missing or invalid observation timing")
 
 
-def observe(row, model, args, run):
+def observe(row, model, args, run, *, controls=False):
     """A history-only request: not even the first label is sent to the scorer."""
     plan = joint.plan_for(joint.Arm("rank-history", positions=None, mode="observe"), row, 1)
     plan.update(n=row.start, queries=QUERIES, tp=args.tp, observation_id=time.time_ns())
+    if controls:
+        plan["controls"] = True
     write_json(run / "active.json", plan)
     request = dict(model=model, prompt=row.ids[: row.start], max_tokens=1, temperature=0, stream=False)
     start = time.monotonic()
@@ -162,6 +164,8 @@ def observe(row, model, args, run):
     joint.check_receipts(run, plan, args.tp, observations=ranks)
     if len({r["top_sha"] for r in ranks}) != 1:
         raise ValueError("TP ranks disagree on frozen positions")
+    if controls and len({r["controls_sha"] for r in ranks}) != 1:
+        raise ValueError("TP ranks disagree on scoring controls")
     item = ranks[0]
     item.update(
         seconds=max(r["seconds"] for r in ranks),
@@ -179,13 +183,14 @@ def read_ranking(path, history, identity):
     return item
 
 
-def collect_bank(rows, folder, model, args, run, bank, *, allow_probe):
+def collect_bank(rows, folder, model, args, run, bank, *, allow_probe, controls=False):
     folder.mkdir(exist_ok=True)
     for i, row in enumerate(rows, 1):
         if row.key in bank:
             continue
         path = folder / (row.key + ".json")
-        identity = fingerprint((row.ids[: row.start], QUERIES, args.tp))
+        signature = (row.ids[: row.start], QUERIES, args.tp)
+        identity = fingerprint((*signature, SCORE_CONTROLS) if controls else signature)
         if path.exists():
             item = read_ranking(path, row.start, identity)
         else:
@@ -194,9 +199,15 @@ def collect_bank(rows, folder, model, args, run, bank, *, allow_probe):
             if time.time() >= args.split_until:
                 print(f"Soft stop before observation {i}/{len(rows)}", flush=True)
                 return False
-            item = observe(row, model, args, run)
+            item = observe(row, model, args, run, controls=True) if controls else observe(row, model, args, run)
             item["identity"] = identity
             validate(item, row.start)
+        if controls:
+            if set(item["controls"]) != set(SCORE_CONTROLS) or item["controls_sha"] != fingerprint(item["controls"]):
+                raise ValueError("Incomplete or changed control rankings")
+            for ranks in item["controls"].values():
+                validate(dict(item, top=ranks, top_sha=fingerprint(ranks)), row.start)
+        if not path.exists():
             write_json(path, item)
             if i == 1 or i % 10 == 0:
                 print(

@@ -177,7 +177,7 @@ class Prior:
         )
 
 
-def prepare(rows, args):
+def prepare(rows, args, *, full=False):
     root = args.dynamic_run.resolve()
     if args.cmd == "run" and (args.out.resolve().is_relative_to(root) or root.is_relative_to(args.out.resolve())):
         raise ValueError("Use a separate factor directory outside the existing dynamic run")
@@ -198,6 +198,10 @@ def prepare(rows, args):
             identity = fingerprint((row.ids[: row.start], dynamic.QUERIES, tp))
             bank[row.key] = dynamic.read_ranking(path, row.start, identity)
     scores = prior_scores(root, rows, bank)
+    if full:
+        if len(bank) != len(rows):
+            raise ValueError("Weekend needs the complete original ranking bank")
+        return Prior(prior, bank, scores, [])
     targets = []
     for stage, group, arms, repeats in stages(rows, args.suite):
         targets.extend(group)
@@ -230,7 +234,7 @@ def schedule(group, arms, repeats):
                 yield row, arm, rep
 
 
-def run_stage(root, group, arms, repeats, masks, model, args, run):
+def score_rounds(root, group, arms, repeats, masks, model, args, run):
     """Checkpoint after each arm, but never summarize an unpaired window."""
     records = []
     expected = len(group) * len(arms) * repeats
@@ -252,6 +256,14 @@ def run_stage(root, group, arms, repeats, masks, model, args, run):
         records.append(rec)
         if index % (len(arms) * repeats * 10) == 0 or index in (len(arms), expected):
             factor_stats.progress(root.name, records, group, expected, args.split_until)
+    return records
+
+
+def run_stage(root, group, arms, repeats, masks, model, args, run):
+    records = score_rounds(root, group, arms, repeats, masks, model, args, run)
+    if not records:
+        return False
+    expected = len(records)
     joint.report(root, records)
     factor_stats.summarize(root, group, arms, records, masks, args.prior.scores)
     write_json(root / "done.json", dict(requests=expected, windows=len(group), repeats=repeats))
