@@ -58,7 +58,8 @@ JOINT = ("joint-wiki", "joint-scan", "joint-cross", "joint-kv", "joint-smoke")
 DAWN = "joint-dawn"
 DAY = "joint-day"
 DYNAMIC = ("joint-dynamic", "joint-dynamic-smoke")
-PROBES = ("probe", "split", *JOINT, DAWN, DAY, *DYNAMIC)
+FACTOR = ("joint-factor", "joint-factor-smoke", "joint-factor-core")
+PROBES = ("probe", "split", *JOINT, DAWN, DAY, *DYNAMIC, *FACTOR)
 SPLIT_STEP = 16
 PROFILES = (*MATCHED, "real", "stock", "c8", *RESTORE, *TOKEN_POLICIES, *PACKED_PROFILES, *PROBES)
 

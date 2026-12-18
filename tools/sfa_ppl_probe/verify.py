@@ -11,7 +11,7 @@ from types import SimpleNamespace as Obj
 from unittest.mock import patch
 
 import torch
-from layerlab import day, dynamic, importance, joint, joint_worker, policy, ppl, probe, replay, runtime, split
+from layerlab import day, dynamic, factor, importance, joint, joint_worker, policy, ppl, probe, replay, runtime, split
 
 
 def load(name, path):
@@ -199,6 +199,9 @@ def check_joint():
     arms = (*joint.WIKI, *joint.SCAN, *day.MAIN, *day.REVERSE, *day.INTERACTION)
     plans = [(a, joint.plan_for(a, sample, 1)) for a in arms]
     plans.extend((a, planner(a, sample, 1)) for a in (*dynamic.MAIN, *dynamic.WIDE))
+    masks = factor.masks_for([sample, other], [sample], bank)
+    for name in (*factor.MAIN[1:], "core-only", "except-core"):
+        plans.append((joint.Arm(name, mode="c8"), factor.plan_for(name, sample, 2, masks)))
     layers = [Obj(layer_name=f"model.layers.{i}.attn", _ppl_route="joint-wiki") for i in policy.ALL]
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
@@ -226,7 +229,7 @@ def check_joint():
                         assert torch.equal(rope, torch.where(mask[:, None], clean[1], decoded[1]))
                         probe.observe(layer, None, None, None, None, None)
                 joint.check_receipts(root, plan, 1)
-    print("CPU_JOINT_PASS: two chunks, per-layer masks, reverse, INT8 scale and PE")
+    print("CPU_JOINT_PASS: two chunks, factor templates, per-layer masks, reverse, INT8 scale and PE")
 
 
 def check_importance():

@@ -90,10 +90,22 @@ def paired(stage, path):
                 yield result
 
 
-def review_dawn(run, out, *, day=False, dynamic=False):
+def review_dawn(run, out, *, day=False, dynamic=False, factor=False):
     """Do not transfer per-session CSVs, logs, manifests, prompts or working files."""
     out.mkdir(parents=True, exist_ok=False)
-    if dynamic:
+    if factor:
+        paths = []
+        if (run / "prior").is_dir():
+            paths.extend(Path("prior") / name for name in ("paired.csv", "nonzero.csv", "transfer.csv"))
+        for stage in ("factor2", "confirm", "core"):
+            if not (run / stage / "done.json").is_file():
+                if (run / stage).exists() or (stage != "core" and (run / "prior").is_dir()):
+                    print(f"Incomplete stage: {stage}. No partial pairs exported.")
+                continue
+            paths.extend(Path(stage) / name for name in ("summary.csv", "contrasts.csv", "tails.csv"))
+            if stage == "factor2":
+                paths.append(Path(stage) / "recheck.csv")
+    elif dynamic:
         from layerlab.dynamic import STAGES
 
         paths = [Path(stage) / name for stage in STAGES for name in ("summary.csv", "contrasts.csv", "tails.csv")]
@@ -172,9 +184,12 @@ if __name__ == "__main__":
     mode.add_argument("--dawn", action="store_true", help="Collect only aggregate dawn CSVs")
     mode.add_argument("--day", action="store_true", help="Collect aggregate position-zero CSVs only")
     mode.add_argument("--dynamic", action="store_true", help="Collect aggregate ranking and policy CSVs only")
+    mode.add_argument(
+        "--factor", action="store_true", help="Collect completed factor stages and prior aggregate checks"
+    )
     parser.add_argument("--out", required=True, type=Path)
     args = parser.parse_args()
-    if args.dawn or args.day or args.dynamic:
-        review_dawn(args.run, args.out, day=args.day, dynamic=args.dynamic)
+    if args.dawn or args.day or args.dynamic or args.factor:
+        review_dawn(args.run, args.out, day=args.day, dynamic=args.dynamic, factor=args.factor)
     else:
         review(args.run, args.previous, args.out, joint=args.joint)

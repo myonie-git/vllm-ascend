@@ -28,7 +28,7 @@ WIDE = tuple(joint.Arm(name, mode="c8") for name in ("static32", "hybrid32", "ra
 STAGES = ("main2", "main8", "third", "holdout", "wide")
 
 
-def samples(args):
+def population(args):
     main = day.primary(args)
     if args.suite == DYNAMIC[1]:
         rows = []
@@ -52,6 +52,11 @@ def samples(args):
         tuple(r.ids[r.start :]) in targets for r in rows if r.key.endswith("-wX")
     ):
         raise ValueError("Duplicate ID or repeated held-out target")
+    return rows
+
+
+def samples(args):
+    rows = population(args)
     total = 0
     for name, group, arms, repeats, observe in batches(rows, args.suite):
         donors(group)
@@ -93,6 +98,10 @@ def donors(rows):
     return result
 
 
+def anchored(ranking, width):
+    return [0, *[p for p in ranking if p != 0][: width - 1]]
+
+
 def planner_for(rows, bank):
     exchange = donors(rows)
 
@@ -115,7 +124,7 @@ def planner_for(rows, bank):
                 elif name.startswith("random"):
                     chosen = [0, *Random(f"diff:{row.key}:{i}").sample(range(1, row.start), k - 1)]
                 elif name.startswith(("hybrid", "shuffle")):
-                    chosen = [0, *[p for p in ranking if p != 0][: k - 1]]
+                    chosen = anchored(ranking, k)
                 else:
                     raise ValueError(f"Unexpected dynamic arm {name}")
                 slots.append(sorted(chosen))
@@ -162,6 +171,14 @@ def observe(row, model, args, run):
     return item
 
 
+def read_ranking(path, history, identity):
+    item = json.loads(path.read_text())
+    if item["identity"] != identity:
+        raise ValueError(f"Changed history: {path.stem}")
+    validate(item, history)
+    return item
+
+
 def collect_bank(rows, folder, model, args, run, bank, *, allow_probe):
     folder.mkdir(exist_ok=True)
     for i, row in enumerate(rows, 1):
@@ -170,10 +187,7 @@ def collect_bank(rows, folder, model, args, run, bank, *, allow_probe):
         path = folder / (row.key + ".json")
         identity = fingerprint((row.ids[: row.start], QUERIES, args.tp))
         if path.exists():
-            item = json.loads(path.read_text())
-            if item["identity"] != identity:
-                raise ValueError(f"Changed history: {row.key}")
-            validate(item, row.start)
+            item = read_ranking(path, row.start, identity)
         else:
             if not allow_probe:
                 raise ValueError(f"Missing frozen mask for {row.key}")

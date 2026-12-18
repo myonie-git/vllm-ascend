@@ -8,8 +8,8 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import dawn, day, dynamic, joint, ppl, probe, runtime, split
-from .policy import DAWN, DAY, DYNAMIC, JOINT, PROBES, PROFILES, TOKEN_POLICIES, make_case, token_plan
+from . import dawn, day, dynamic, factor, joint, ppl, probe, runtime, split
+from .policy import DAWN, DAY, DYNAMIC, FACTOR, JOINT, PROBES, PROFILES, TOKEN_POLICIES, make_case, token_plan
 from .server import serving
 
 
@@ -46,7 +46,12 @@ def arguments():
         parser = sub.add_parser(name, parents=[server] if name == "run" else [])
         if name == "check":
             parser.add_argument("--model", type=Path)
+            parser.add_argument("--prior-out", type=Path, help="New directory for the CPU-only dynamic reanalysis")
         parser.add_argument("--agent-data", type=Path, help="Local visible turns for fixed-target queues")
+        parser.add_argument("--dynamic-run", type=Path, help="Read-only root of the completed joint-dynamic queue")
+        parser.add_argument(
+            "--reprobe-missing", action="store_true", help="Allow missing history rankings to be regenerated locally"
+        )
         parser.add_argument("--data", type=Path, required=True)
         parser.add_argument("--suite", choices=["quick", "wiki", "paired", "windows", *PROBES], default="quick")
     parser.add_argument("--profiles", nargs="+", choices=PROFILES, help="quick: fake only; wiki/paired: bf16 fake real")
@@ -61,14 +66,19 @@ def arguments():
     if args.cmd in ("check", "run"):
         if args.suite == DAWN and not args.model:
             p.error("joint-dawn needs --model for the fixed prefix tokenizer")
-        if args.suite in (DAY, *DYNAMIC) and not args.agent_data:
+        if args.suite in FACTOR:
+            if not args.dynamic_run or (args.cmd == "run" and args.chunk != 1024):
+                p.error("joint-factor needs --dynamic-run and chunk 1024")
+        elif args.dynamic_run or args.reprobe_missing or (args.cmd == "check" and args.prior_out):
+            p.error("Use --dynamic-run and --reprobe-missing only with joint-factor suites")
+        if args.suite in (DAY, *DYNAMIC, *FACTOR) and not args.agent_data:
             p.error(f"{args.suite} needs --agent-data from the preceding run")
-        if args.suite not in (DAWN, DAY, *DYNAMIC) and (args.agent_data or (args.cmd == "run" and args.until)):
+        if args.suite not in (DAWN, DAY, *DYNAMIC, *FACTOR) and (args.agent_data or (args.cmd == "run" and args.until)):
             p.error("Use --agent-data and --until only with a fixed-target queue")
     if args.cmd == "run":
         if args.suite != DAWN and (args.after_joint or args.wait_joint):
             p.error("Use --after-joint and --wait-joint only with joint-dawn")
-        if args.suite in (DAWN, DAY, *DYNAMIC):
+        if args.suite in (DAWN, DAY, *DYNAMIC, *FACTOR):
             if args.split_until is not None or not args.until or args.until.utcoffset() is None:
                 p.error("Use --until with an explicit timezone for the queue")
             args.split_until = args.until.timestamp() - 30 * 60
@@ -107,7 +117,10 @@ def main():
         return ppl.report(args.out)
     rows = []
     if args.cmd in ("check", "run"):
-        if args.suite in DYNAMIC:
+        if args.suite in FACTOR:
+            rows = dynamic.population(args)
+            args.prior = factor.prepare(rows, args)
+        elif args.suite in DYNAMIC:
             rows = dynamic.samples(args)
         elif args.suite in (DAWN, DAY):
             rows = (day if args.suite == DAY else dawn).samples(args)
@@ -120,6 +133,13 @@ def main():
         samples = ppl.manifest(rows)
         print(f"Frozen inputs: {len(rows)} samples; sha256={runtime.fingerprint(samples)}", flush=True)
         if args.cmd == "check":
+            if args.prior_out:
+                from .factor_stats import audit
+
+                if args.prior_out.resolve().is_relative_to(args.dynamic_run.resolve()):
+                    raise ValueError("Keep the source run read-only")
+                args.prior_out.mkdir(parents=True, exist_ok=False)
+                audit(args.prior_out, rows, args.prior)
             data = args.data.read_bytes()
             sha = runtime.digest(gzip.decompress(data) if args.data.suffix == ".gz" else data)
             print(
@@ -135,7 +155,7 @@ def main():
                 raise ValueError("Token policies require single-client eager windows")
             for row in rows:
                 token_plan(profile, row)
-    if args.cmd == "run" and args.suite in (DAWN, DAY, *DYNAMIC) and not queue_ready(args):
+    if args.cmd == "run" and args.suite in (DAWN, DAY, *DYNAMIC, *FACTOR) and not queue_ready(args):
         print("Soft stop: less than 30 minutes remain. No service started.")
         return
     args.model = args.model.resolve()
@@ -170,6 +190,10 @@ def main():
         timeout=args.timeout,
     )
     path = root / "protocol.json"
+    if args.suite in FACTOR:
+        if any(args.prior.protocol["runtime"][k] != env[2][k] for k in ("model", "source_fingerprint", "versions")):
+            raise ValueError("Changed model, backend or versions since joint-dynamic")
+        protocol["dynamic_signature"] = args.prior.signature()
     if not path.exists():
         runtime.write_json(path, protocol)
     if json.loads(path.read_text()) != protocol:
@@ -177,6 +201,7 @@ def main():
     handlers = {"probe": probe.measure, "split": split.measure, DAWN: dawn.measure, DAY: day.measure}
     handlers.update(dict.fromkeys(JOINT, joint.measure))
     handlers.update(dict.fromkeys(DYNAMIC, dynamic.measure))
+    handlers.update(dict.fromkeys(FACTOR, factor.measure))
     measure = handlers.get(args.suite, ppl.measure)
     for profile in args.profiles:
         folder = root / profile

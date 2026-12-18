@@ -268,6 +268,21 @@ def paired(root, records, suite, *, cluster=False):
         ppl.export(root / "contrasts.csv", comparisons)
 
 
+def score_once(path, sample, plan, model, args, run):
+    """Only skip a request if both the frozen input and the actual precision mask agree."""
+    identity = fingerprint((sample.manifest(), plan))
+    if path.exists():
+        item = json.loads(path.read_text())
+        if item["identity"] != identity:
+            raise ValueError(f"Joint plan or input changed: {path}")
+        return item["score"]
+    if args.split_until is not None and time.time() >= args.split_until:
+        return None
+    row = score(sample, plan, model, args, run)
+    write_json(path, dict(identity=identity, score=row))
+    return row
+
+
 def measure(
     profile, folder, model, rows, args, run, *, arms=None, cluster=False, references=(), planner=plan_for, first_rep=1
 ):
@@ -280,22 +295,14 @@ def measure(
             for index, sample in enumerate(rows, 1):
                 path = dest / (sample.key + ".json")
                 plan = planner(arm, sample, rep)
-                identity = fingerprint((sample.manifest(), plan))
-                if path.exists():
-                    item = json.loads(path.read_text())
-                    if item["identity"] != identity:
-                        raise ValueError(f"Joint plan or input changed: {path}")
-                    row = item["score"]
-                else:
-                    if args.split_until is not None and time.time() >= args.split_until:
-                        print(f"Soft stop before {profile}/{arm.name}/{rep}/{sample.key}", flush=True)
-                        if records:
-                            paired(folder.parent, [*references, *records], profile, cluster=cluster)
-                        return False
-                    row = score(sample, plan, model, args, run)
-                    write_json(path, dict(identity=identity, score=row))
-                    if index == 1 or index % 20 == 0:
-                        print(f"{profile}/{arm.name} rep {rep}: {index}/{len(rows)}", flush=True)
+                row = score_once(path, sample, plan, model, args, run)
+                if row is None:
+                    print(f"Soft stop before {profile}/{arm.name}/{rep}/{sample.key}", flush=True)
+                    if records:
+                        paired(folder.parent, [*references, *records], profile, cluster=cluster)
+                    return False
+                if index == 1 or index % 20 == 0:
+                    print(f"{profile}/{arm.name} rep {rep}: {index}/{len(rows)}", flush=True)
                 batch.append(row)
             records.extend(batch)
             report(folder.parent, records, references)
