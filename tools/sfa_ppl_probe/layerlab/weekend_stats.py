@@ -55,7 +55,26 @@ def vectors(stage, keys, values):
     if "both-6" in stage.arms:
         comparisons.append(("both-6", "single-6"))
     if "lead-6" in stage.arms:
-        comparisons.extend((f"lead-{n}", f"vote-{n}") for n in wp.WIDTHS if f"lead-{n}" in stage.arms)
+        comparisons.extend((f"lead-{n}", f"vote-{n}") for n in wp.WIDTHS if f"vote-{n}" in stage.arms)
+    if "far-2" in stage.arms:
+        comparisons.extend([("lead-2", "far-2"), ("lead-2", "half-S"), ("lead-2", "lead-6")])
+    if "swap-6" in stage.arms:
+        comparisons.extend(
+            [
+                ("swap-6", "both-6"),
+                ("swap-share", "global-share"),
+                ("wiki-6", "c4-6"),
+                ("global-share", "both-6"),
+                ("swap-share", "swap-6"),
+            ]
+        )
+        yield (
+            "share x swap",
+            {
+                k: values[k]["swap-share"] - values[k]["global-share"] - values[k]["swap-6"] + values[k]["both-6"]
+                for k in keys
+            },
+        )
     if stage.name == "control":
         comparisons.extend((a, "rerank") for a in wp.SCORE_CONTROLS)
     for a, b in comparisons:

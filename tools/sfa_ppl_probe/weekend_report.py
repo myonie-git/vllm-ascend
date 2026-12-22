@@ -35,9 +35,9 @@ def label(arm):
     return LABELS.get(arm, arm)
 
 
-def screen(data, corpus):
-    result = wa.contrast(data, "both-6", H, corpus)
-    tail = wa.tails(data, "both-6", corpus)
+def screen(data, corpus, arm="both-6"):
+    result = wa.contrast(data, arm, H, corpus)
+    tail = wa.tails(data, arm, corpus)
     if result["hi95"] < fs.MARGIN and not tail["new"]:
         verdict = "通过"
     elif tail["new"] or result["lo95"] >= fs.MARGIN:
@@ -372,8 +372,8 @@ def width(line):
     return sum(2 if unicodedata.east_asian_width(c) in "WF" else 1 for c in line)
 
 
-def render(snap):
-    sections = list(pages(snap))
+def render(snap, build=pages):
+    sections = list(build(snap))
     stamp = f"{len(snap.done)}/{len(snap.plans)} 阶段"
     if snap.simulated:
         stamp = "模拟数据 | " + stamp
@@ -386,26 +386,26 @@ def render(snap):
     return result
 
 
-def document(sections):
+def document(sections, title=TITLE):
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
-    text = [TITLE, f"生成：{stamp} | 仅含已完成阶段的汇总，负的 NLL 差值有利于前者。"]
+    text = [title, f"生成：{stamp} | 仅含已完成阶段的汇总，负的 NLL 差值有利于前者。"]
     for heading, lines in sections:
         text.append("## " + heading + "\n\n```text\n" + "\n".join(lines) + "\n```")
     return "\n\n".join(text) + "\n"
 
 
-def save(path, sections):
+def save(path, sections, title=TITLE):
     """Never replace a non-report file; leave the last good snapshot intact on failure."""
     if path.is_symlink():
         raise ValueError("Report must not be a symlink")
     if path.exists():
         with path.open(encoding="utf-8") as f:
-            if f.readline().rstrip() != TITLE:
+            if f.readline().rstrip() != title:
                 raise ValueError("Refusing to replace an unrelated file")
     with tempfile.NamedTemporaryFile(mode="w", dir=path.parent, encoding="utf-8", delete=False) as out:
         tmp = Path(out.name)
         try:
-            out.write(document(sections))
+            out.write(document(sections, title))
             out.flush()
             os.fsync(out.fileno())
             out.close()
@@ -438,12 +438,12 @@ def view(sections, index=0):
             index = int(key) - 1
 
 
-def reopen(path):
+def reopen(path, title=TITLE):
     """Reopen the saved pages without rerunning bootstrap or reading the experiment."""
     if path.is_symlink():
         raise ValueError("Expected a saved report")
     text = path.read_text(encoding="utf-8")
-    if not text.startswith(TITLE + "\n") or any(not c.isprintable() and c != "\n" for c in text):
+    if not text.startswith(title + "\n") or any(not c.isprintable() and c != "\n" for c in text):
         raise ValueError("Not a Joint-Weekend report")
     sections = []
     for section in text.rstrip().split("\n\n## ")[1:]:
@@ -456,16 +456,16 @@ def reopen(path):
     return sections
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--out", type=Path, required=True, help="Existing Joint-Weekend root (read-only)")
+def main(*, title=TITLE, load=wa.snapshot, build=pages):
+    parser = argparse.ArgumentParser(description=title)
+    parser.add_argument("--out", type=Path, required=True, help="Existing run root (read-only)")
     parser.add_argument("--view", action="store_true", help="Step through the generated pages in a terminal")
     parser.add_argument("--page", type=int, help="Show a page of the saved report without refreshing")
     args = parser.parse_args()
     root = args.out.resolve()
     path = root.with_name(root.name + "-report.md")
     if args.page is not None:
-        sections = reopen(path)
+        sections = reopen(path, title)
         if not 1 <= args.page <= len(sections):
             parser.error(f"Expected a page from 1 to {len(sections)}")
         if args.view and sys.stdin.isatty() and sys.stdout.isatty():
@@ -475,9 +475,9 @@ def main():
             print(heading, "", *body, sep="\n")
         return
     print("核验已完成阶段并计算配对区间，期间无需操作。", flush=True)
-    snap = wa.snapshot(root)
-    sections = render(snap)
-    save(path, sections)
+    snap = load(root)
+    sections = render(snap, build)
+    save(path, sections, title)
     print(f"已生成 {len(sections)} 页，保存在运行目录同级的 -report.md 文件中。")
     if args.view:
         if sys.stdin.isatty() and sys.stdout.isatty():

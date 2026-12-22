@@ -1,5 +1,7 @@
 # GLM-5.1 SFA TurboQuant PPL 诊断
 
+[Joint-Share：相邻层共享与语料选层冲突](SHARE.md) 接续停在 share 的 Joint-Weekend，单独启动 8,804 次请求，生成可按页查看的中文 Markdown。
+
 [Joint-Weekend：36 层能否替代 78 层动态选点？](WEEKEND.md) 固定工作量、四折选层与新目标验证、层对交互扫描，提供只读拍照页。
 
 [逐请求 × 逐层选点实验](FACTOR.md)：复用 joint-dynamic 主跑的本地排名，先做 24 次冒烟，再跑 3,756 次正式评分；支持四折模板、迁移复核和匿名汇总。

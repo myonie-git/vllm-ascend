@@ -8,11 +8,24 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import dawn, day, dynamic, factor, joint, ppl, probe, runtime, split, weekend
-from .policy import DAWN, DAY, DYNAMIC, FACTOR, JOINT, PROBES, PROFILES, TOKEN_POLICIES, WEEKEND, make_case, token_plan
+from . import dawn, day, dynamic, factor, joint, ppl, probe, runtime, share, split, weekend
+from .policy import (
+    DAWN,
+    DAY,
+    DYNAMIC,
+    FACTOR,
+    JOINT,
+    JOINT_SHARE,
+    PROBES,
+    PROFILES,
+    TOKEN_POLICIES,
+    WEEKEND,
+    make_case,
+    token_plan,
+)
 from .server import serving
 
-QUEUES = (DAWN, DAY, *DYNAMIC, *FACTOR, WEEKEND)
+QUEUES = (DAWN, DAY, *DYNAMIC, *FACTOR, WEEKEND, JOINT_SHARE)
 
 
 def joint_finished(root):
@@ -52,6 +65,7 @@ def arguments():
         parser.add_argument("--agent-data", type=Path, help="Local visible turns for fixed-target queues")
         parser.add_argument("--dynamic-run", type=Path, help="Read-only root of the completed joint-dynamic queue")
         parser.add_argument("--factor-run", type=Path, help="Read-only root of the completed joint-factor queue")
+        parser.add_argument("--weekend-run", type=Path, help="Read-only Joint-Weekend root, completed through share")
         parser.add_argument(
             "--reprobe-missing", action="store_true", help="Allow missing history rankings to be regenerated locally"
         )
@@ -74,7 +88,12 @@ def arguments():
                 p.error("joint-weekend requires --factor-run; no --reprobe-missing or --prior-out")
         elif args.factor_run:
             p.error("--factor-run is only for joint-weekend")
-        if args.suite in (*FACTOR, WEEKEND):
+        if args.suite == JOINT_SHARE:
+            if not args.weekend_run or args.reprobe_missing or (args.cmd == "check" and args.prior_out):
+                p.error("joint-share requires --weekend-run; no --reprobe-missing or --prior-out")
+        elif args.weekend_run:
+            p.error("--weekend-run is only for joint-share")
+        if args.suite in (*FACTOR, WEEKEND, JOINT_SHARE):
             if not args.dynamic_run or (args.cmd == "run" and args.chunk != 1024):
                 p.error(f"{args.suite} needs --dynamic-run and chunk 1024")
         elif args.dynamic_run or args.reprobe_missing or (args.cmd == "check" and args.prior_out):
@@ -87,7 +106,7 @@ def arguments():
         if args.suite != DAWN and (args.after_joint or args.wait_joint):
             p.error("Use --after-joint and --wait-joint only with joint-dawn")
         if args.suite in QUEUES:
-            if args.suite == WEEKEND and args.until is None and args.split_until is None:
+            if args.suite in (WEEKEND, JOINT_SHARE) and args.until is None and args.split_until is None:
                 args.split_until = float("inf")
             elif args.split_until is not None or not args.until or args.until.utcoffset() is None:
                 p.error("Use --until with an explicit timezone for the queue")
@@ -128,7 +147,9 @@ def main():
         return ppl.report(args.out)
     rows = []
     if args.cmd in ("check", "run"):
-        if args.suite == WEEKEND:
+        if args.suite == JOINT_SHARE:
+            rows, args.prior, args.share_audit, args.share_groups = share.prepare(args)
+        elif args.suite == WEEKEND:
             rows, args.prior, args.weekend_check = weekend.prepare(args)
         elif args.suite in FACTOR:
             rows = dynamic.population(args)
@@ -203,12 +224,14 @@ def main():
         timeout=args.timeout,
     )
     path = root / "protocol.json"
-    if args.suite in (*FACTOR, WEEKEND):
+    if args.suite in (*FACTOR, WEEKEND, JOINT_SHARE):
         if any(args.prior.protocol["runtime"][k] != env[2][k] for k in ("model", "source_fingerprint", "versions")):
             raise ValueError("Changed model, backend or versions since joint-dynamic")
         protocol["dynamic_signature"] = args.prior.signature()
     if args.suite == WEEKEND:
         protocol["weekend_audit"] = args.weekend_check
+    if args.suite == JOINT_SHARE:
+        protocol["share_audit"] = args.share_audit
     if not path.exists():
         runtime.write_json(path, protocol)
     if json.loads(path.read_text()) != protocol:
@@ -218,6 +241,7 @@ def main():
     handlers.update(dict.fromkeys(DYNAMIC, dynamic.measure))
     handlers.update(dict.fromkeys(FACTOR, factor.measure))
     handlers[WEEKEND] = weekend.measure
+    handlers[JOINT_SHARE] = share.measure
     measure = handlers.get(args.suite, ppl.measure)
     for profile in args.profiles:
         folder = root / profile

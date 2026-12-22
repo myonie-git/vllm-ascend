@@ -73,19 +73,24 @@ def prepare(args):
     rows = original + fresh
     print(f"Verified {len(prior.bank)} rankings, {len(prior.scores)} dynamic scores, both factor stages.")
     print(f"Fresh targets {len(fresh)}/{2 * wp.FRESH_PER_DOMAIN}; no backfill from old targets")
-    audit["queue"] = {}
-    for s in wp.stages(rows):
-        if len({r.key for r in s.rows}) != len(s.rows):
-            raise ValueError(f"Repeated target in {s.name}")
-        print(f"{s.name}: {s.probes} probes + {len(s.rows)} x {len(s.arms)} x {s.repeats} = {s.count}")
-        audit["queue"][s.name] = dict(
-            count=s.count, probes=s.probes, plan=fingerprint(([r.key for r in s.rows], s.arms, s.repeats))
-        )
-    print("Finite queue:", sum(s["count"] for s in audit["queue"].values()), "requests")
+    audit["queue"] = queue_plan(wp.stages(rows))
     return rows, prior, audit
 
 
-def make_masks(stage, root, rows, args, model, run, folds, learned):
+def queue_plan(stages):
+    queue = {}
+    for s in stages:
+        if len({r.key for r in s.rows}) != len(s.rows):
+            raise ValueError(f"Repeated target in {s.name}")
+        print(f"{s.name}: {s.probes} probes + {len(s.rows)} x {len(s.arms)} x {s.repeats} = {s.count}")
+        queue[s.name] = dict(
+            count=s.count, probes=s.probes, plan=fingerprint(([r.key for r in s.rows], s.arms, s.repeats))
+        )
+    print("Finite queue:", sum(s["count"] for s in queue.values()), "requests")
+    return queue
+
+
+def make_masks(stage, root, rows, args, model, run, folds, learned, *, planner=wp.masks):
     bank = args.prior.bank
     if stage.name == "core":
         return factor.masks_for([r for r in rows if r.key in bank], stage.rows, bank)
@@ -99,7 +104,7 @@ def make_masks(stage, root, rows, args, model, run, folds, learned):
     result = {}
     for r in stage.rows:
         stats = learned[str(folds[r.key])] if learned else None
-        slots = wp.masks(r, bank[r.key]["top"], stage.arms, stats, new.get(r.key) if stage.name == "control" else None)
+        slots = planner(r, bank[r.key]["top"], stage.arms, stats, new.get(r.key) if stage.name == "control" else None)
         for mask in slots.values():
             layers = mask if isinstance(mask[0], list) else [mask] * N
             if len(layers) != N or any(
@@ -111,13 +116,18 @@ def make_masks(stage, root, rows, args, model, run, folds, learned):
 
 
 def measure(profile, folder, model, rows, args, run):
+    return run_queue(folder, model, rows, args, run, wp.stages(rows))
+
+
+def run_queue(folder, model, rows, args, run, stages, *, learned=None, planner=wp.masks, preflight=0):
     """Never fit on a partial stage; on resume revalidate the identity of every checkpoint."""
     folds = wp.held_out(rows)
     factor.freeze(folder / "folds.json", folds)
-    learned = None
+    if learned is not None:
+        factor.freeze(folder / "groups.json", learned)
     pairs = []
     public, agent = 2.05, 3.0
-    for stage in wp.stages(rows):
+    for stage in stages:
         root = folder.parent / stage.name
         if stage.name.startswith("pairs-") and not root.exists():
             estimate = 1.12 * (4 * public + agent) * len(stage.arms) * stage.repeats
@@ -127,7 +137,17 @@ def measure(profile, folder, model, rows, args, run):
         root.mkdir(exist_ok=True)
         if shutil.disk_usage(root).free < 2 * 1024**3:
             raise OSError("Less than 2 GiB free; check disk before resuming")
-        masks = make_masks(stage, root, rows, args, model, run, folds, learned)
+        if preflight and stage.name == "fresh":
+            # Commit the first complete paired windows as part of the real stage. The
+            # normal path below revalidates and skips the exact same plan identities.
+            first = wp.Stage(stage.name, stage.rows[:preflight], stage.arms, stage.repeats)
+            early = make_masks(first, root, rows, args, model, run, folds, learned, planner=planner)
+            if early is None or not factor.score_rounds(
+                root, first.rows, first.arms, first.repeats, early, model, args, run
+            ):
+                return False
+            print(f"Preflight passed: {first.count} requests credited to {stage.name}", flush=True)
+        masks = make_masks(stage, root, rows, args, model, run, folds, learned, planner=planner)
         if masks is None:
             return False
         factor.freeze(root / "masks.json", {k: fingerprint(v) for k, v in masks.items()})

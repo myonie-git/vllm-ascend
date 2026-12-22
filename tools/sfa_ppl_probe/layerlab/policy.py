@@ -60,8 +60,9 @@ DAY = "joint-day"
 DYNAMIC = ("joint-dynamic", "joint-dynamic-smoke")
 FACTOR = ("joint-factor", "joint-factor-smoke", "joint-factor-core")
 WEEKEND = "joint-weekend"
+JOINT_SHARE = "joint-share"
 SCORE_CONTROLS = ("cap8", "sum64", "no-self")
-PROBES = ("probe", "split", *JOINT, DAWN, DAY, *DYNAMIC, *FACTOR, WEEKEND)
+PROBES = ("probe", "split", *JOINT, DAWN, DAY, *DYNAMIC, *FACTOR, WEEKEND, JOINT_SHARE)
 SPLIT_STEP = 16
 PROFILES = (*MATCHED, "real", "stock", "c8", *RESTORE, *TOKEN_POLICIES, *PACKED_PROFILES, *PROBES)
 

@@ -86,19 +86,19 @@ def read_stage(path, stage):
     return Results(stage, values, fs.groups(stage.rows), [r["request_s"] for r in records], drift)
 
 
-def snapshot(root):
+def snapshot(root, *, suite=WEEKEND, planner=None, audit="weekend_audit"):
     protocol = json.loads((root / "protocol.json").read_text())
-    if protocol["suite"] != WEEKEND:
-        raise ValueError("Expected a joint-weekend run root")
+    if protocol["suite"] != suite:
+        raise ValueError(f"Expected a {suite} run root")
     # Rebuild the queue from metadata only, never load prompts or device checkpoints.
     rows = [ppl.Sample(s["id"], [], s["score_from"], s["cohort"]) for s in protocol["samples"]]
     if any(r.cohort not in LABELS for r in rows) or len(rows) != len({r.key for r in rows}):
         raise ValueError("Invalid weekend cohort or duplicate window")
-    plans = list(wp.stages(rows))
-    queue = protocol["weekend_audit"]["queue"]
+    plans = list((planner or wp.stages)(rows))
+    queue = protocol[audit]["queue"]
     if set(queue) != {s.name for s in plans}:
         raise ValueError("Queue changed; use report code matching the run")
-    service = root / WEEKEND / "done.json"
+    service = root / suite / "done.json"
     stopped = service.exists()
     if stopped and json.loads(service.read_text())["protocol"] != fingerprint(protocol):
         raise ValueError("Service completion marker does not match protocol")
@@ -119,7 +119,7 @@ def snapshot(root):
     if stopped and pending:
         raise ValueError("Incomplete stages despite service marker")
     folds = wp.held_out(rows)
-    if done and json.loads((root / WEEKEND / "folds.json").read_text()) != folds:
+    if done and json.loads((root / suite / "folds.json").read_text()) != folds:
         raise ValueError("Frozen source split changed")
     return Snapshot(root, plans, done, pending, stopped, protocol["runtime"]["model"] == "sim", folds)
 

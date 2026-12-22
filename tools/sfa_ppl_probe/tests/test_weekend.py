@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import weekend_photo
-from layerlab import cli, day, dynamic, factor, joint, policy, ppl, runtime, weekend
+from layerlab import cli, day, dynamic, factor, joint, policy, ppl, runtime, share, weekend
 from layerlab import weekend_plan as wp
 from layerlab import weekend_stats as stats
 
@@ -34,6 +34,20 @@ def population():
 
 
 class TestWeekend(unittest.TestCase):
+    def test_share_validation_coverage(self):
+        rows = list(population())
+        old = {s.name: s for s in wp.stages(rows)}
+        fresh, long, confirm = share.stages(rows)
+        self.assertEqual([s.count for s in (fresh, long, confirm)], [5920, 1924, 960])
+        self.assertEqual([s.probes for s in (fresh, long, confirm)], [160, 0, 0])
+        self.assertEqual({r.key for r in old["fresh"].rows}, {r.key for r in fresh.rows})
+        self.assertEqual({r.cohort for r in fresh.rows[:2]}, {"c4_h1792", "wikitext2_h1792"})
+        self.assertEqual({r.key for r in old["validate"].rows}, {r.key for r in long.rows + confirm.rows})
+        self.assertTrue(all(r.start > 2048 for r in long.rows))
+        for s in (fresh, long, confirm):
+            self.assertEqual(len(set(s.arms)), len(s.arms))
+            self.assertTrue(set(wp.VALIDATE) <= set(s.arms))
+
     def test_plan(self):
         rows = list(population())
         stages = list(wp.stages(rows))
